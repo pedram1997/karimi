@@ -1,12 +1,12 @@
 //@version=6
-indicator("pk_dowjones_Levels", overlay = true, max_lines_count = 500, max_labels_count = 500)
+indicator("pk_dowjones_Levels 15m-1Y", overlay = true, max_lines_count = 500, max_labels_count = 500)
 
 // =============================================================================
-// pk_dowjones_Levels
+// pk_dowjones_Levels 15m-1Y
 // Author: pk_dowjones
 // -----------------------------------------------------------------------------
 // High / low / mid levels around the New York session:
-//   - Previous month, previous week and previous day
+//   - Previous year, previous 3 months, previous month, previous week and previous day
 //   - One 4H, one 1H, one 30m and one 15m candle at a time: first the candle right before
 //     the NY open, then the last completed candle inside the NY session
 //     (each newly closed candle deletes and replaces the previous one)
@@ -36,6 +36,8 @@ const int KIND_S30   = 7  // last completed 30m candle inside the NY session
 const int KIND_PM    = 8  // previous month
 const int KIND_PRE15 = 9  // 15m candle before the NY open
 const int KIND_S15   = 10 // last completed 15m candle inside the NY session
+const int KIND_P3M   = 11 // previous 3 months
+const int KIND_PY    = 12 // previous year
 
 const string BASIS_OPEN = "From NY open"
 const string BASIS_STD  = "Standard chart candles"
@@ -49,6 +51,8 @@ const string GRP_DISPLAY = "Display"
 const string GRP_30M     = "30m Candle"
 const string GRP_PM      = "Previous Month"
 const string GRP_15M     = "15m Candle"
+const string GRP_P3M     = "Previous 3 Months"
+const string GRP_PY      = "Previous Year"
 
 // -----------------------------------------------------------------------------
 // Inputs
@@ -68,14 +72,14 @@ bool  show4H = input.bool(true, "4H Candle", inline = "4H", group = GRP_LEVELS, 
 color col4H  = input.color(#2962FF, "", inline = "4H", group = GRP_LEVELS, display = display.none)
 int   wid4H  = input.int(2, "Width", minval = 1, maxval = 5, inline = "4H", group = GRP_LEVELS, display = display.none, tooltip = "The last completed 4H candle. At the NY open this is the 4H candle right before the open; each 4H candle that closes inside the session then replaces it. Only one 4H candle is on the chart at a time. Incomplete candles are not drawn.")
 bool  showP1 = input.bool(true, "Pre-NY 1H", inline = "P1", group = GRP_LEVELS, display = display.none)
-color colP1  = input.color(#00ACC1, "", inline = "P1", group = GRP_LEVELS, display = display.none)
+color colP1  = input.color(#FFFFFF, "", inline = "P1", group = GRP_LEVELS, display = display.none)
 int   widP1  = input.int(2, "Width", minval = 1, maxval = 5, inline = "P1", group = GRP_LEVELS, display = display.none, tooltip = "The 1H candle right before the NY open. Appears at the NY open and is removed when the first session 1H candle closes.")
 bool  showS1 = input.bool(true, "Session 1H", inline = "S1", group = GRP_LEVELS, display = display.none)
-color colS1  = input.color(#868993, "", inline = "S1", group = GRP_LEVELS, display = display.none)
+color colS1  = input.color(#FFFFFF, "", inline = "S1", group = GRP_LEVELS, display = display.none)
 int   widS1  = input.int(1, "Width", minval = 1, maxval = 5, inline = "S1", group = GRP_LEVELS, display = display.none, tooltip = "The last completed 1H candle inside the NY session. Only one 1H candle is on the chart at a time: each newly closed candle replaces the previous one. Incomplete candles are not drawn.")
 
 bool   showMid    = input.bool(true, "Show mid lines", group = GRP_MID, display = display.none, tooltip = "Mid = (high + low) / 2 of each candle. Drawn 1 px wide and faint, in the same color as its group.")
-int    midTransp  = input.int(60, "Mid transparency (%)", minval = 0, maxval = 100, step = 5, group = GRP_MID, display = display.none, tooltip = "0 = solid, 100 = invisible. Also used for the mid labels.")
+int    midTransp  = input.int(50, "Mid transparency (%)", minval = 0, maxval = 100, step = 5, group = GRP_MID, display = display.none, tooltip = "0 = solid, 100 = invisible. Also used for the mid labels.")
 string midStyleIn = input.string("Dotted", "Mid line style", options = ["Dotted", "Dashed", "Solid"], group = GRP_MID, display = display.none, tooltip = "Line style of the mid lines.")
 
 bool   showLabels   = input.bool(true, "Show labels", group = GRP_LABELS, display = display.none, tooltip = "Small text labels next to the lines, in the line's color.")
@@ -88,7 +92,7 @@ int keepDays = input.int(1, "Days to keep", minval = 1, maxval = 10, group = GRP
 
 // 30m candle. Declared after all other inputs so settings already saved on the chart keep their place.
 bool  show30 = input.bool(true, "Show", inline = "M30", group = GRP_30M, display = display.none)
-color col30  = input.color(#43A047, "", inline = "M30", group = GRP_30M, display = display.none)
+color col30  = input.color(#673AB7, "", inline = "M30", group = GRP_30M, display = display.none)
 int   wid30  = input.int(1, "Width", minval = 1, maxval = 5, inline = "M30", group = GRP_30M, display = display.none, tooltip = "The last completed 30m candle (30m HH:mm High / Low / Mid). At the NY open this is the 30m candle right before the open; each 30m candle that closes inside the session then replaces it. Only one 30m candle is on the chart at a time. Follows the candle basis setting.")
 
 // Previous month. Declared last so settings already saved on the chart keep their place.
@@ -100,6 +104,16 @@ int   widPM  = input.int(2, "Width", minval = 1, maxval = 5, inline = "PM", grou
 bool  show15 = input.bool(true, "Show", inline = "M15", group = GRP_15M, display = display.none)
 color col15  = input.color(#FDD835, "", inline = "M15", group = GRP_15M, display = display.none)
 int   wid15  = input.int(1, "Width", minval = 1, maxval = 5, inline = "M15", group = GRP_15M, display = display.none, tooltip = "The last completed 15m candle (15m HH:mm High / Low / Mid). At the NY open this is the 15m candle right before the open; each 15m candle that closes inside the session then replaces it. Only one 15m candle is on the chart at a time. Shown on 1-15 min charts. Follows the candle basis setting.")
+
+// Previous 3 months. Declared last so settings already saved on the chart keep their place.
+bool  showP3M = input.bool(true, "Show", inline = "P3M", group = GRP_P3M, display = display.none)
+color colP3M  = input.color(#00BCD4, "", inline = "P3M", group = GRP_P3M, display = display.none)
+int   widP3M  = input.int(2, "Width", minval = 1, maxval = 5, inline = "P3M", group = GRP_P3M, display = display.none, tooltip = "Previous 3-month candle (as on the 3M chart): P3MH / P3ML / P3M Mid. Lines start at the beginning of the current 3-month candle.")
+
+// Previous year. Declared last so settings already saved on the chart keep their place.
+bool  showPY = input.bool(true, "Show", inline = "PY", group = GRP_PY, display = display.none)
+color colPY  = input.color(#4CAF50, "", inline = "PY", group = GRP_PY, display = display.none)
+int   widPY  = input.int(2, "Width", minval = 1, maxval = 5, inline = "PY", group = GRP_PY, display = display.none, tooltip = "Previous yearly candle (as on the 12M chart): PYH / PYL / PY Mid. Lines start at the beginning of the current year.")
 
 // -----------------------------------------------------------------------------
 // Derived settings
@@ -146,6 +160,8 @@ string tf4H  = tfSec <= 14400 ? "240" : timeframe.period
 string tfDay = tfSec <= 86400 ? "D" : timeframe.period
 string tfWk  = tfSec <= 604800 ? "W" : timeframe.period
 string tfMo  = tfSec <= 604800 ? "M" : timeframe.period
+string tf3M  = tfSec <= 604800 ? "3M" : timeframe.period
+string tfYr  = tfSec <= 604800 ? "12M" : timeframe.period
 
 // Time of the first loaded chart bar. Lines never start before it, so a level whose candle
 // began before the loaded history (e.g. the week start on a 1 min chart) is still anchored on the chart.
@@ -247,6 +263,8 @@ f_color(int _kind) =>
         KIND_PM    => colPM
         KIND_PRE15 => col15
         KIND_S15   => col15
+        KIND_P3M   => colP3M
+        KIND_PY    => colPY
         => colS1
 
 f_width(int _kind) =>
@@ -261,6 +279,8 @@ f_width(int _kind) =>
         KIND_PM    => widPM
         KIND_PRE15 => wid15
         KIND_S15   => wid15
+        KIND_P3M   => widP3M
+        KIND_PY    => widPY
         => widS1
 
 // Label texts for high / low / mid. _start = candle start time (shown for 4H and session 1H candles).
@@ -269,6 +289,8 @@ f_texts(int _kind, int _start) =>
         KIND_PW   => "PW"
         KIND_PD   => "PD"
         KIND_PM   => "PM"
+        KIND_P3M  => "P3M"
+        KIND_PY   => "PY"
         KIND_PRE4 => "4H " + str.format_time(_start, "HH:mm", displayTz)
         KIND_S4   => "4H " + str.format_time(_start, "HH:mm", displayTz)
         KIND_PRE1 => "Pre-NY 1H"
@@ -277,7 +299,7 @@ f_texts(int _kind, int _start) =>
         KIND_PRE15 => "15m " + str.format_time(_start, "HH:mm", displayTz)
         KIND_S15   => "15m " + str.format_time(_start, "HH:mm", displayTz)
         => "1H " + str.format_time(_start, "HH:mm", displayTz)
-    bool   shortName = _kind == KIND_PW or _kind == KIND_PD or _kind == KIND_PM
+    bool   shortName = _kind == KIND_PW or _kind == KIND_PD or _kind == KIND_PM or _kind == KIND_P3M or _kind == KIND_PY
     string tH = shortName ? base + "H" : base + " High"
     string tL = shortName ? base + "L" : base + " Low"
     string tM = base + " Mid"
@@ -402,6 +424,8 @@ var array<DaySet> dayStore = array.new<DaySet>()
 [pdH, pdL, dayOpenT]  = request.security(syminfo.tickerid, tfDay, f_prevDay(), lookahead = barmerge.lookahead_on)
 [pwH, pwL, weekOpenT] = request.security(syminfo.tickerid, tfWk, [high[1], low[1], time], lookahead = barmerge.lookahead_on)
 [pmH, pmL, monthOpenT] = request.security(syminfo.tickerid, tfMo, [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[p3mH, p3mL, qtrOpenT] = request.security(syminfo.tickerid, tf3M, [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[pyH, pyL, yearOpenT]  = request.security(syminfo.tickerid, tfYr, [high[1], low[1], time], lookahead = barmerge.lookahead_on)
 
 // Trading day of the current bar (time_tradingday is 00:00 UTC of that day).
 int  tdT       = time_tradingday + 12 * MS_HOUR
@@ -424,6 +448,12 @@ if tfPdPwOk and newTDay and tdWeekday and (showPW or showPD)
 // Previous month: same rules as the previous week.
 if tfPdPwOk and newTDay and tdWeekday and showPM
     f_addSet(dayStore, f_getDay(dayStore, tdKey, tdEndT), KIND_PM, monthOpenT, pmH, pmL)
+
+// Previous 3 months and previous year: same rules as the previous week.
+if tfPdPwOk and newTDay and tdWeekday and showP3M
+    f_addSet(dayStore, f_getDay(dayStore, tdKey, tdEndT), KIND_P3M, qtrOpenT, p3mH, p3mL)
+if tfPdPwOk and newTDay and tdWeekday and showPY
+    f_addSet(dayStore, f_getDay(dayStore, tdKey, tdEndT), KIND_PY, yearOpenT, pyH, pyL)
 
 // -----------------------------------------------------------------------------
 // NY clock of the current bar
