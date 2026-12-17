@@ -486,6 +486,16 @@ bool PK_ReadServerBase(long &base)
       return false;
    long gmt = (long)TimeGMT();
    base = off - (PK_SrvDst(gmt) ? PK_HOUR : 0);
+   // Some brokers move their clock a little before or after the official switch moment
+   // (always on a weekend). In the two days before a switch both readings are possible:
+   // keep the offset already in use, or else the manual setting.
+   if(InpSrvDst != PK_DST_NONE && PK_SrvDst(gmt + 2 * PK_DAY) != PK_SrvDst(gmt))
+     {
+      long alt    = off - (PK_SrvDst(gmt + 2 * PK_DAY) ? PK_HOUR : 0);
+      long manual = (long)MathRound(PK_ManualHours() * 4.0) * 900;
+      if((g_srvKnown && alt == g_srvBase) || (!g_srvKnown && alt == manual))
+         base = alt;
+     }
    return true;
   }
 
@@ -620,7 +630,12 @@ string PK_WithPrice(const string txt, const double price)
   {
    if(!InpShowPrice)
       return txt;
-   return txt + " " + DoubleToString(price, _Digits);
+   // Rounded to the tick size, like format.mintick in the TradingView version.
+   double p  = price;
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(ts > 0.0)
+      p = MathRound(price / ts) * ts;
+   return txt + " " + DoubleToString(p, _Digits);
   }
 
 int PK_FontSize()
@@ -1069,7 +1084,7 @@ void PK_BarOpen(const long tSrv)
    bool newTDay = g_curFirst || !g_havePrev || srvDay != g_prevSrvDay;
    if(g_tfPdPwOk && newTDay)
      {
-      // Trading day = the NY date whose close is the first one at or after the start of the broker day.
+      // Trading day = the NY date of the first NY close after the start of the broker day.
       long dayStart = srvDay * PK_DAY;
       long tdDays   = PK_FloorDiv(PK_NyFromUtc(PK_UtcFromServer(dayStart)) - closeSec + PK_DAY, PK_DAY);
       int  tdWd     = PK_Weekday(tdDays);
@@ -1594,6 +1609,9 @@ int OnCalculate(const int rates_total,
   {
    if(rates_total < 2)
       return(0);
+   ArraySetAsSeries(time, false);
+   ArraySetAsSeries(high, false);
+   ArraySetAsSeries(low, false);
    if(!g_tfPdPwOk)
      {
       if(PK_UpdateWarning())
@@ -1672,16 +1690,17 @@ int OnCalculate(const int rates_total,
    if(full)
       g_retryCount = 0;
 
+   bool changed = false;
    if(newBar)
      {
       long target = (long)time[last] + (long)g_labelOffset * g_tfSec;
       g_lastTarget = target;
-      bool changed = PK_Sync(target);
-      if(PK_UpdateWarning())
-         changed = true;
-      if(changed)
-         ChartRedraw(0);
+      changed = PK_Sync(target);
      }
+   if(PK_UpdateWarning())
+      changed = true;
+   if(changed)
+      ChartRedraw(0);
    return(rates_total);
   }
 
