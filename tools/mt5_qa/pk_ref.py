@@ -128,7 +128,11 @@ class Ref:
         self.manual_base = int(round(min(max(I["InpSrvOffset"], -12.0), 14.0) * 4)) * 900
         self.base = self.manual_base
         self.known = False
+        self.stored = None   # terminal global variable with the last unambiguous offset
         self._daycache = {}
+        self.log = None
+        self.cur_t = 0
+        self.tester = False
 
     # ---------------- broker clock model used by the indicator
     def srv(self, u):
@@ -142,7 +146,7 @@ class Ref:
 
     def read_base(self, nowSrv, nowUtc, skew, connected):
         """Auto: offset read from the broker clock. Returns True if the model changed."""
-        if self.inp["InpSrvMode"] == 1:
+        if self.inp["InpSrvMode"] == 1 or self.tester:
             b = self.manual_base
             known = True
         else:
@@ -151,9 +155,18 @@ class Ref:
             gmt = nowUtc + skew
             off = ((nowSrv - gmt + 900) // 1800) * 1800
             b = off - (H if dst(self.rule, gmt) else 0)
-            if self.rule != 2 and dst(self.rule, gmt + 2 * DAY) != dst(self.rule, gmt):
-                alt = off - (H if dst(self.rule, gmt + 2 * DAY) else 0)
-                if (self.known and alt == self.base) or (not self.known and alt == self.manual_base):
+            before = dst(self.rule, gmt + 2 * DAY) != dst(self.rule, gmt)
+            after = dst(self.rule, gmt - 2 * DAY) != dst(self.rule, gmt)
+            g = datetime.fromtimestamp(gmt, UTC)
+            weekend = g.weekday() in (5, 6) or (g.weekday() == 4 and g.hour >= 21)
+            if not weekend or not (before or after):
+                self.stored = b
+            else:
+                have, kb = self.known, self.base
+                if not have and self.stored is not None:
+                    have, kb = True, self.stored
+                alt = off - (H if dst(self.rule, gmt + 2 * DAY if before else gmt - 2 * DAY) else 0)
+                if have and alt == kb:
                     b = alt
             known = True
         moved = b != self.base
@@ -236,6 +249,8 @@ class Ref:
         x1 = min(max(x1raw, self.firstBarT), x2)
         d.sets.append((kind, startUtc, x1, x2, h, l, need))
         d.nLines += need
+        if self.log is not None:
+            self.log.append((kind, d.key, startUtc, h, l, self.cur_t))
 
     @staticmethod
     def feed(acc, u, uclose, ws, we, wkey, high, low, first, confirmed):
@@ -261,6 +276,7 @@ class Ref:
     def bar(self, st, t, high, low, confirmed):
         I = self.inp
         first = st.nbars == 0
+        self.cur_t = t
         u = self.unsrv(t)
         # trading day: new broker day
         sday = t // DAY
@@ -432,7 +448,9 @@ class Ref:
         I = self.inp
         if not self.tfPdPwOk:
             return "pk_dowjones_Levels: use an intraday chart."
-        if I["InpSrvMode"] == 0:
+        if self.tester:
+            pass
+        elif I["InpSrvMode"] == 0:
             if not self.known:
                 return "pk_dowjones_Levels: waiting for the broker connection to read the server time."
         elif connected:

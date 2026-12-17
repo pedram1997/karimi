@@ -182,7 +182,7 @@ input int            InpWidPY        = 2;              // Previous year width (1
 input group "Broker Server Time"
 input PK_SERVER_MODE InpSrvMode      = PK_SRV_AUTO;    // Broker server time
 input PK_SERVER_DST  InpSrvDst       = PK_DST_US;      // Broker daylight saving dates
-input double         InpSrvOffset    = 2.0;            // Manual GMT offset without daylight saving (hours)
+input double         InpSrvOffset    = 2.0;            // Manual / Strategy Tester GMT offset without daylight saving (hours)
 
 //+------------------------------------------------------------------+
 //| Types                                                            |
@@ -244,6 +244,8 @@ int    g_midTransp   = 50;
 int    g_labelOffset = 5;
 long   g_srvBase     = 7200;   // broker GMT offset without daylight saving (seconds)
 bool   g_srvKnown    = false;  // the offset has been read from the broker clock (or set by hand)
+bool   g_srvSaved    = false;  // g_srvSavedVal is in the terminal global variable
+long   g_srvSavedVal = 0;
 color  g_bg          = clrBlack;
 string g_prefix      = "PKL_";
 
@@ -368,13 +370,14 @@ long PK_LastSunday(const int y, const int m)
 //+------------------------------------------------------------------+
 //| Time zones                                                       |
 //+------------------------------------------------------------------+
-// US daylight saving: 2nd Sunday of March 02:00 local to 1st Sunday of November 02:00 local.
+// US daylight saving, 02:00 local: since 2007 from the 2nd Sunday of March to the 1st Sunday of
+// November; before 2007 from the 1st Sunday of April to the last Sunday of October.
 bool PK_UsDst(const long utc)
   {
-   int  y = PK_YearOf(utc);
-   long s = PK_NthSunday(y, 3, 2) * PK_DAY + 7 * PK_HOUR;
-   long e = PK_NthSunday(y, 11, 1) * PK_DAY + 6 * PK_HOUR;
-   return utc >= s && utc < e;
+   int  y  = PK_YearOf(utc);
+   long sd = (y >= 2007) ? PK_NthSunday(y, 3, 2) : PK_NthSunday(y, 4, 1);
+   long ed = (y >= 2007) ? PK_NthSunday(y, 11, 1) : PK_LastSunday(y, 10);
+   return utc >= sd * PK_DAY + 7 * PK_HOUR && utc < ed * PK_DAY + 6 * PK_HOUR;
   }
 
 // European daylight saving: last Sunday of March 01:00 UTC to last Sunday of October 01:00 UTC.
@@ -438,6 +441,19 @@ string PK_HHMM(const long utc)
    return r;
   }
 
+// FNV-1a hash of a text (object names and the saved broker offset).
+uint PK_Hash(const string txt)
+  {
+   uint h = (uint)2166136261;
+   int  n = StringLen(txt);
+   for(int i = 0; i < n; i++)
+     {
+      h ^= (uint)StringGetCharacter(txt, i);
+      h *= 16777619;
+     }
+   return h;
+  }
+
 string PK_GmtText(const long off)
   {
    long a = off < 0 ? -off : off;
@@ -473,10 +489,22 @@ double PK_ManualHours()
    return h;
   }
 
+// The Strategy Tester has no real broker clock (TimeGMT equals the server time there).
+bool PK_InTester() { return MQLInfoInteger(MQL_TESTER) != 0; }
+
+// Terminal global variable that keeps the broker offset last read away from a clock-switch
+// weekend, so a restart on such a weekend still knows it (one per trade server and DST rule).
+string PK_BaseKey()
+  {
+   string k = "PKL_SRVBASE_" + IntegerToString((int)InpSrvDst) + "_";
+   k += IntegerToString((long)PK_Hash(AccountInfoString(ACCOUNT_SERVER)));
+   return k;
+  }
+
 // Broker GMT offset without daylight saving (seconds). False while it cannot be read yet.
 bool PK_ReadServerBase(long &base)
   {
-   if(InpSrvMode == PK_SRV_MANUAL)
+   if(InpSrvMode == PK_SRV_MANUAL || PK_InTester())
      {
       base = (long)MathRound(PK_ManualHours() * 4.0) * 900;
       return true;
@@ -486,16 +514,34 @@ bool PK_ReadServerBase(long &base)
       return false;
    long gmt = (long)TimeGMT();
    base = off - (PK_SrvDst(gmt) ? PK_HOUR : 0);
-   // Some brokers move their clock a little before or after the official switch moment
-   // (always on a weekend). In the two days before a switch both readings are possible:
-   // keep the offset already in use, or else the manual setting.
-   if(InpSrvDst != PK_DST_NONE && PK_SrvDst(gmt + 2 * PK_DAY) != PK_SrvDst(gmt))
+   // Brokers move their clock at different moments of the switch weekend (market closed,
+   // Friday 21:00 UTC to the end of Sunday). The reading may then still, or already, show the
+   // other side of the switch: keep the offset read before the weekend.
+   bool before  = PK_SrvDst(gmt + 2 * PK_DAY) != PK_SrvDst(gmt);
+   bool after   = PK_SrvDst(gmt - 2 * PK_DAY) != PK_SrvDst(gmt);
+   int  wd      = PK_Weekday(PK_FloorDiv(gmt, PK_DAY));
+   bool weekend = wd == 6 || wd == 0 || (wd == 5 && PK_Mod(gmt, PK_DAY) >= 21 * PK_HOUR);
+   if(!weekend || (!before && !after))
      {
-      long alt    = off - (PK_SrvDst(gmt + 2 * PK_DAY) ? PK_HOUR : 0);
-      long manual = (long)MathRound(PK_ManualHours() * 4.0) * 900;
-      if((g_srvKnown && alt == g_srvBase) || (!g_srvKnown && alt == manual))
-         base = alt;
+      if(!g_srvSaved || g_srvSavedVal != base)
+        {
+         GlobalVariableSet(PK_BaseKey(), (double)base);
+         g_srvSaved    = true;
+         g_srvSavedVal = base;
+        }
+      return true;
      }
+   long   known = g_srvBase;
+   bool   have  = g_srvKnown;
+   double saved = 0.0;
+   if(!have && GlobalVariableGet(PK_BaseKey(), saved))
+     {
+      known = (long)MathRound(saved);
+      have  = true;
+     }
+   long alt = off - (PK_SrvDst(before ? gmt + 2 * PK_DAY : gmt - 2 * PK_DAY) ? PK_HOUR : 0);
+   if(have && alt == known)
+      base = alt;
    return true;
   }
 
@@ -1404,7 +1450,7 @@ bool PK_Sync(const long target)
         }
       long lx = g_sets[s].x2;
       int  di = PK_FindDay(g_sets[s].dayKey);
-      if(di >= 0 && !g_days[di].settled)
+      if(InpShowLabels && di >= 0 && !g_days[di].settled)
          lx = PK_MinL(target, g_days[di].endT);
       if(!g_sets[s].drawn)
         {
@@ -1433,6 +1479,8 @@ bool PK_Sync(const long target)
 //+------------------------------------------------------------------+
 string PK_ServerWarning()
   {
+   if(PK_InTester())
+      return "";
    if(InpSrvMode == PK_SRV_AUTO)
      {
       if(!g_srvKnown)
@@ -1544,6 +1592,36 @@ bool PK_RefreshServerBase()
   }
 
 //+------------------------------------------------------------------+
+//| Object names                                                     |
+//+------------------------------------------------------------------+
+string PK_B(const bool v) { return v ? "1" : "0"; }
+string PK_I(const long v) { return IntegerToString(v) + ","; }
+
+// All chart objects start with a prefix made from the settings: objects that come back with a
+// template or a chart reload are found and replaced, and two copies of the indicator with
+// different settings do not touch each other's objects.
+string PK_MakePrefix()
+  {
+   string k = InpSession + "|";
+   k += PK_I(InpLabelTz) + PK_I(InpBasis);
+   k += PK_B(InpShowPW) + PK_I(InpColPW) + PK_I(InpWidPW);
+   k += PK_B(InpShowPD) + PK_I(InpColPD) + PK_I(InpWidPD);
+   k += PK_B(InpShow4H) + PK_I(InpCol4H) + PK_I(InpWid4H);
+   k += PK_B(InpShowP1) + PK_I(InpColP1) + PK_I(InpWidP1);
+   k += PK_B(InpShowS1) + PK_I(InpColS1) + PK_I(InpWidS1);
+   k += PK_B(InpShowMid) + PK_I(InpMidTransp) + PK_I(InpMidStyle);
+   k += PK_B(InpShowLabels) + PK_I(InpLabelSize) + PK_B(InpShowPrice) + PK_B(InpShowMidLabel) + PK_I(InpLabelOffset);
+   k += PK_I(InpKeepDays);
+   k += PK_B(InpShow30) + PK_I(InpCol30) + PK_I(InpWid30);
+   k += PK_B(InpShowPM) + PK_I(InpColPM) + PK_I(InpWidPM);
+   k += PK_B(InpShow15) + PK_I(InpCol15) + PK_I(InpWid15);
+   k += PK_B(InpShowP3M) + PK_I(InpColP3M) + PK_I(InpWidP3M);
+   k += PK_B(InpShowPY) + PK_I(InpColPY) + PK_I(InpWidPY);
+   k += PK_I(InpSrvMode) + PK_I(InpSrvDst) + DoubleToString(InpSrvOffset, 2);
+   return "PKL" + IntegerToString((long)PK_Hash(k)) + "_";
+  }
+
+//+------------------------------------------------------------------+
 //| Indicator events                                                 |
 //+------------------------------------------------------------------+
 int OnInit()
@@ -1570,10 +1648,12 @@ int OnInit()
 
    g_srvBase  = (long)MathRound(PK_ManualHours() * 4.0) * 900;
    g_srvKnown = false;
+   g_srvSaved = false;
    PK_RefreshServerBase();
 
    g_bg     = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
-   g_prefix = "PKL" + IntegerToString((long)(GetMicrosecondCount() % 1000000)) + "_";
+   g_prefix = PK_MakePrefix();
+   ObjectsDeleteAll(0, g_prefix);
 
    g_nSets      = 0;
    g_nDays      = 0;

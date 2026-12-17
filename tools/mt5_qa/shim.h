@@ -320,3 +320,19 @@ inline int ObjectsDeleteAll(long, const string& prefix, int = -1, int = -1) {
 
 // C'r,g,b' color literal (MQL5 colors are 0x00BBGGRR)
 #define PK_C(r, g, b) ((color)((r) | ((g) << 8) | ((b) << 16)))
+
+enum ENUM_MQL_INFO_INTEGER { MQL_TESTER = 6 };
+inline bool& SHIM_Tester() { static bool t = false; return t; }
+inline int MQLInfoInteger(ENUM_MQL_INFO_INTEGER) { return SHIM_Tester() ? 1 : 0; }
+
+// terminal global variables / account info (used for the saved broker offset)
+enum ENUM_ACCOUNT_INFO_STRING { ACCOUNT_SERVER = 3 };
+inline std::string& SHIM_Server() { static std::string v = "Demo-Server"; return v; }
+inline string AccountInfoString(ENUM_ACCOUNT_INFO_STRING) { return string(SHIM_Server()); }
+inline std::map<std::string, double>& SHIM_Globals() { static std::map<std::string, double> m; return m; }
+inline long& SHIM_GlobalSets() { static long n = 0; return n; }
+inline datetime GlobalVariableSet(const string& n, double v) { SHIM_Globals()[n.s] = v; SHIM_GlobalSets()++; return SHIM().nowSrv; }
+inline bool GlobalVariableGet(const string& n, double& v) {
+  std::map<std::string, double>::iterator it = SHIM_Globals().find(n.s);
+  if (it == SHIM_Globals().end()) return false;
+  v = it->second; return true; }

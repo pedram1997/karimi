@@ -7,7 +7,7 @@ S = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(S, "ref"))
 from pk_ref import Ref, fnv  # noqa: E402
 
-HARNESS = os.path.join(HERE, "harness")
+HARNESS = os.environ.get("PK_HARNESS", os.path.join(HERE, "harness"))
 CASES = os.path.join(S, "cases")
 PER = {"M1": (1, 60), "M2": (2, 120), "M5": (5, 300), "M15": (15, 900), "M20": (20, 1200), "M30": (30, 1800),
        "H1": (16385, 3600), "D1": (16408, 86400), "W1": (32769, 604800)}
@@ -33,7 +33,9 @@ def make_ref(case, inputs, extra):
     typed = {}
     for k, v in inputs.items():
         typed[k] = v if k == "InpSession" else (float(v) if k == "InpSrvOffset" else int(v))
-    return Ref(f"{CASES}/{case}", typed, PER[chart][1], **kw)
+    r = Ref(f"{CASES}/{case}", typed, PER[chart][1], **kw)
+    r.tester = "--tester" in extra
+    return r
 
 def opt(extra, name, default):
     return int(extra[extra.index(name) + 1]) if name in extra else default
@@ -42,7 +44,11 @@ def show_diff(a, b):
     d = list(difflib.unified_diff(a.splitlines(), b.splitlines(), "mql5", "reference", lineterm="", n=0))
     print("\n".join(d[:40]))
 
-RESULTS = []
+class _R(list):
+    def append(self, r):
+        super().append(r)
+        print(("PASS " if r[2] else "FAIL ") + r[0] + " | " + r[1] + " | " + r[3], flush=True)
+RESULTS = _R()
 
 def check_full(name, case, inputs, extra=(), ns=(0,), expect_retries=0):
     extra = list(extra)
@@ -61,10 +67,15 @@ def check_full(name, case, inputs, extra=(), ns=(0,), expect_retries=0):
         dig = [x for x in lines if x.startswith("DIGEST")][0].split()
         left = int([x for x in lines if x.startswith("LEFT")][0].split()[1])
         ref = make_ref(case, inputs, extra)
-        nn = n if n > 0 else len(ref.chart)
+        nn = n if 0 < n <= len(ref.chart) else len(ref.chart)
         want = ref.state_at(nn, nowSrv, nowUtc, skew, disc == 0)
-        ok = objs == want and dig[2] == "OK" and left == 0 and (expect_retries is None or retries == expect_retries)
-        detail = f"objects={objs.count(chr(10))} retries={retries}"
+        bl = [x for x in lines if x.startswith("BASE")][0].split()
+        okb = int(bl[1]) == ref.base and (bl[3] == "1") == ref.known
+        ok = objs == want and dig[2] == "OK" and left == 0 and okb and \
+            (expect_retries is None or retries == expect_retries)
+        detail = f"objects={objs.count(chr(10))} retries={retries} base={bl[1]}"
+        if not okb:
+            detail += f" BASE MISMATCH (ref {ref.base} known={ref.known})"
         if objs != want:
             show_diff(objs, want)
             detail += " OBJECT MISMATCH"
@@ -87,10 +98,14 @@ def check_live(name, case, inputs, extra=(), start=None, end=None, every=150, se
     done = [ln for ln in out.splitlines() if ln.startswith("DONE")]
     bad = 0
     first_bad = None
+    bgc = (int(extra[extra.index("--bgchange") + 1]), int(extra[extra.index("--bgchange") + 2], 0)) \
+        if "--bgchange" in extra else None
     for s in steps:
         step, n, typ, ret = int(s[1]), int(s[2]), s[3], int(s[4])
         nowSrv, nowUtc, dg = int(s[5]), int(s[6]), s[7]
         connected = disc == 0 or step >= disc
+        if bgc and step >= bgc[0]:
+            ref.bg = bgc[1]
         want = ref.state_at(n, nowSrv, nowUtc, skew, connected)
         if "%016x" % fnv(want) != dg:
             bad += 1
@@ -109,7 +124,7 @@ def check_live(name, case, inputs, extra=(), start=None, end=None, every=150, se
 
 def T(name, **kw):
     flt = sys.argv[1] if len(sys.argv) > 1 else ""
-    return flt in name
+    return any(f in name for f in flt.split(","))
 
 if __name__ == "__main__":
     t0 = time.time()
@@ -197,6 +212,30 @@ if __name__ == "__main__":
         check_live("notsynced", "ny7_M5", D, ["--notsynced", "7"], every=300)
     if T("bgchange"):
         check_live("bgchange", "ny7_M5", D, ["--bgchange", "50", "0xF0F0F0"], start=12000, every=0)
+    # ---- Strategy Tester: TimeGMT equals the server time there, the manual offset is used
+    if T("tester"):
+        check_full("tester", "ny7_M5", {}, ["--tester", "--skew", "7200"], ns=(0, 3000))
+        check_live("tester", "ny7_M5", {}, ["--tester", "--skew", "7200"], every=300)
+        check_full("tester_utc0", "utc0_M5", {"InpSrvOffset": 0.0, "InpSrvDst": 2}, ["--tester", "--skew", "0"], ns=(0,))
+    # ---- objects left by a template / chart reload: same settings -> replaced, other settings -> untouched
+    if T("leftover"):
+        rc, out, _ = harness("ny7_M5", {}, [], ["full", "0"])
+        pre = [x for x in out.splitlines() if x.startswith("PREFIX")][0].split()[1]
+        check_full("leftover_same", "ny7_M5", {}, ["--leftover", pre + "77777_H", "--leftover", pre + "WARN"], ns=(0,))
+        rc, out, _ = harness("ny7_M5", {}, ["--leftover", "PKL1_5_H"], ["full", "0"])
+        kept = "L|1|2|1.000000|1.000000|c=1|w=1|s=0|rr=1|rl=0|bk=0|sel=1|hid=0" in out
+        rc2, out2, _ = harness("ny7_M5", {"InpKeepDays": 2}, [], ["full", "0"])
+        pre2 = [x for x in out2.splitlines() if x.startswith("PREFIX")][0].split()[1]
+        RESULTS.append(("leftover_other", "full", kept and pre2 != pre and "LEFT 1" in out,
+                        f"other object kept={kept}, prefixes differ={pre2 != pre}"))
+    # ---- symbol trading only 09:30-16:00 NY (stock / cash index CFD): no pre-market data
+    for case in ("ny7_M5_rth", "ny7_M1_rth", "utc0_M5_rth"):
+        for bname, b in (("open", D), ("std", B2)):
+            nm = f"{case}/{bname}"
+            if T(nm):
+                inp = dict(b, InpSrvDst=2 if case.startswith("utc0") else 0, InpKeepDays=2)
+                check_full(nm, case, inp, ns=(0, 1500))
+                check_live(nm, case, inp, start=2, every=200)
     # ---- missing higher timeframe candles: retried, then the last available candle is used
     if T("holes"):
         for bname, b in (("open", D), ("std", B2)):
@@ -205,6 +244,7 @@ if __name__ == "__main__":
 
     ok = sum(1 for r in RESULTS if r[2])
     for r in RESULTS:
-        print(("PASS " if r[2] else "FAIL ") + r[0] + " | " + r[1] + " | " + r[3])
+        if not r[2]:
+            print("FAILED: " + r[0] + " | " + r[1] + " | " + r[3])
     print(f"TOTAL {ok}/{len(RESULTS)} passed in {time.time() - t0:.0f}s")
     sys.exit(0 if ok == len(RESULTS) else 1)

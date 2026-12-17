@@ -61,10 +61,14 @@ def write(path, rows):
         for r in rows:
             f.write(" ".join(str(x) if isinstance(x, int) else repr(float(x)) for x in r) + "\n")
 
-def build(cfg, chart, name, holes=None):
-    """chart: M1 M2 M5 M15 M20 M30 H1 D1 W1"""
-    srv1 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M1]
-    srv5 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M5]
+def is_rth(u):
+    d = datetime.fromtimestamp(u, timezone.utc).astimezone(NY)
+    return d.weekday() < 5 and 570 <= d.hour * 60 + d.minute < 960
+
+def build(cfg, chart, name, holes=None, rth=False):
+    """chart: M1 M2 M5 M15 M20 M30 H1 D1 W1. rth: only 09:30-16:00 NY bars (stock / cash index CFD)"""
+    srv1 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M1 if not rth or is_rth(t)]
+    srv5 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M5 if not rth or is_rth(t)]
     fine_src = srv1 if chart in ("M1", "M2") else srv5
     first_fine = fine_src[0][0]
     # intraday base: chart data where available, 5 minute data before it
@@ -135,5 +139,7 @@ if __name__ == "__main__":
     for c, ch in plan:
         n = build(CFGS[c], ch, f"{c}_{ch}")
         print(f"{c}_{ch}", n)
+    for c, ch in (("ny7", "M5"), ("ny7", "M1"), ("utc0", "M5")):
+        print(f"{c}_{ch}_rth", build(CFGS[c], ch, f"{c}_{ch}_rth", rth=True))
     # missing higher timeframe candles (data still loading / broken history)
     print("ny7_M5_holes", build(CFGS["ny7"], "M5", "ny7_M5_holes", holes=[("H1", -30), ("D1", -5), ("M15", -200), ("W1", -2)]))

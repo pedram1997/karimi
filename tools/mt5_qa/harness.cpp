@@ -135,6 +135,12 @@ int main(int argc, char** argv) {
     else if (a == "--bg") SHIM().bg = (color)strtoul(argv[++i], nullptr, 0);
     else if (a == "--seed") SHIM().rng = 88172645463325252ull ^ (uint64_t)atol(argv[++i]) * 2654435761ull;
     else if (a == "--chaos") SHIM().chaosShift = true;
+    else if (a == "--tester") SHIM_Tester() = true;
+    else if (a == "--leftover") {  // objects restored by a template / chart reload before the indicator starts
+      std::string nm = argv[++i];
+      SHIM_Create(string(nm.c_str()), OBJ_TREND, 1, 1.0, 2, 1.0);
+      SHIM().objs[nm].ip[OBJPROP_COLOR] = 1;
+    }
     else if (a == "--nojunk") SHIM().junkForming = false;
     else if (a == "--notsynced") SHIM().notSyncedCalls = atoi(argv[++i]);
     else if (a == "--disconnected") disconnectedSteps = atoi(argv[++i]);
@@ -164,12 +170,16 @@ int main(int argc, char** argv) {
       else if (fn == "tday") {  // server day start a, base b2, closeSec c -> trading day number
         g_srvBase = b2;
         printf("%ld\n", PK_FloorDiv(PK_NyFromUtc(PK_UtcFromServer(a)) - c + PK_DAY, PK_DAY));
-      } else if (fn == "base") {  // nowUtc a, server-now b2, known-base c (or -999999) -> base read
+      } else if (fn == "base") {  // nowUtc a, server-now b2, known-base c, saved d (-999999 = none)
+        long d = -999999; ss >> d;
         SHIM().nowUtc = a; SHIM().nowSrv = b2; SHIM().connected = true;
         g_srvKnown = c != -999999; if (g_srvKnown) g_srvBase = c;
+        SHIM_Globals().clear(); g_srvSaved = false;
+        if (d != -999999) SHIM_Globals()[PK_BaseKey().s] = (double)d;
         long base = 0;
         bool ok = PK_ReadServerBase(base);
-        printf("%d %ld\n", ok ? 1 : 0, base);
+        double sv = -999999.0; bool has = GlobalVariableGet(PK_BaseKey(), sv);
+        printf("%d %ld %ld\n", ok ? 1 : 0, base, has ? (long)sv : -999999L);
       } else { fprintf(stderr, "unknown fn %s\n", fn.c_str()); return 2; }
       fflush(stdout);
     }
@@ -200,7 +210,8 @@ int main(int argc, char** argv) {
     if (OnInit() != INIT_SUCCEEDED) SHIM_FAIL("init");
     int ret = calcLoop(n, 0);
     std::string d = dumpObjs(bad);
-    printf("NOW %ld %ld\nRET %d RETRIES %d SYMPERIOD %d\n", SHIM().nowSrv, SHIM().nowUtc, ret, g_retries, SHIM().symPeriodCalls);
+    printf("NOW %ld %ld\nRET %d RETRIES %d SYMPERIOD %d\nPREFIX %s\nBASE %ld KNOWN %d\n", SHIM().nowSrv, SHIM().nowUtc, ret,
+           g_retries, SHIM().symPeriodCalls, g_prefix.s.c_str(), g_srvBase, g_srvKnown ? 1 : 0);
     printf("%sDIGEST %016llx %s\n", d.c_str(), (unsigned long long)fnv(d), bad ? "BAD" : "OK");
     OnDeinit(0);
     printf("LEFT %zu\n", SHIM().objs.size());
