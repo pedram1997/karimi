@@ -97,6 +97,24 @@ static int calc(int n, int prev) {
                      a_vol.data(), a_spread.data());
 }
 
+// Higher timeframe candles that arrive late (history still downloading): hidden until the
+// timer has run k times.
+struct LateBar { int tf; long idx; int k; bool hidden; ShimBar bar; };
+static std::vector<LateBar> g_late;
+static int g_timerCalls = 0;
+static void timerTick() {
+  OnTimer();
+  g_timerCalls++;
+  for (auto& L : g_late) {
+    if (!L.hidden || g_timerCalls < L.k) continue;
+    std::vector<ShimBar>& v = SHIM().series[L.tf].bars;
+    size_t at = 0;
+    while (at < v.size() && v[at].t < L.bar.t) at++;
+    v.insert(v.begin() + (long)at, L.bar);
+    L.hidden = false;
+  }
+}
+
 static int g_retries = 0;
 // Calls OnCalculate like the terminal: a return of 0 means the next call gets prev_calculated = 0.
 // While the indicator waits, the 3 second timer runs (it may refresh the chart).
@@ -106,7 +124,7 @@ static int calcLoop(int n, int prev) {
   while (ret == 0) {
     g_retries++;
     if (++guard > 60) SHIM_FAIL("indicator never finished");
-    OnTimer();
+    timerTick();
     ret = calc(n, 0);
   }
   return ret;
@@ -140,6 +158,12 @@ int main(int argc, char** argv) {
       std::string nm = argv[++i];
       SHIM_Create(string(nm.c_str()), OBJ_TREND, 1, 1.0, 2, 1.0);
       SHIM().objs[nm].ip[OBJPROP_COLOR] = 1;
+    }
+    else if (a == "--late") {  // --late TF INDEX K: candle INDEX (negative = from the end) of TF arrives after K timer calls
+      int tf = atoi(argv[++i]);
+      long idx = atol(argv[++i]);
+      int k = atoi(argv[++i]);
+      g_late.push_back({tf, idx, k, true, {0, 0.0, 0.0}});
     }
     else if (a == "--nojunk") SHIM().junkForming = false;
     else if (a == "--notsynced") SHIM().notSyncedCalls = atoi(argv[++i]);
@@ -200,6 +224,13 @@ int main(int argc, char** argv) {
     for (auto& b : g_chart) cs.bars.push_back({b.t, b.h, b.l});
     SHIM().series[(int)SHIM().period] = cs;  // the chart's own timeframe
   }
+  for (auto& L : g_late) {
+    std::vector<ShimBar>& v = SHIM().series[L.tf].bars;
+    long at = L.idx < 0 ? (long)v.size() + L.idx : L.idx;
+    if (at < 0 || at >= (long)v.size()) SHIM_FAIL("bad --late index");
+    L.bar = v[(size_t)at];
+    v.erase(v.begin() + at);
+  }
   bool bad = false;
 
   if (mode == "full") {
@@ -253,7 +284,7 @@ int main(int argc, char** argv) {
       } else if (r < 25) {
         type = "timer";
         int sp = SHIM().symPeriodCalls;
-        OnTimer();
+        timerTick();
         if (SHIM().symPeriodCalls != sp) ret = calcLoop(n, 0);  // the terminal recalculates after a refresh
         if (SHIM().ops != opsBefore && disconnectedSteps == 0) { tickFails++; printf("TIMERFAIL step %d\n", step); }
       } else {

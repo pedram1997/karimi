@@ -48,6 +48,8 @@ class _R(list):
     def append(self, r):
         super().append(r)
         print(("PASS " if r[2] else "FAIL ") + r[0] + " | " + r[1] + " | " + r[3], flush=True)
+        if not r[2] and os.environ.get("PK_FAILFAST"):
+            sys.exit(1)   # mutation tests: one failing check is enough
 RESULTS = _R()
 
 def check_full(name, case, inputs, extra=(), ns=(0,), expect_retries=0):
@@ -236,6 +238,41 @@ if __name__ == "__main__":
                 inp = dict(b, InpSrvDst=2 if case.startswith("utc0") else 0, InpKeepDays=2)
                 check_full(nm, case, inp, ns=(0, 1500))
                 check_live(nm, case, inp, start=2, every=200)
+    # ---- the week where US and European clocks differ (Oct 25 - Nov 1 2026), both bases, many days kept
+    for case in ("eu2_M5", "lon_M5"):
+        for bname, b in (("open", D), ("std", B2)):
+            nm = f"dstgap/{case}/{bname}"
+            if T(nm):
+                check_full(nm, case, dict(b, InpSrvDst=1, InpKeepDays=10), ns=(3400, 3988, 4300, 4540, 4897))
+                check_live(nm, case, dict(b, InpSrvDst=1, InpKeepDays=3), start=2600, end=5200, every=200)
+    if T("dstgap/eu2_M15"):
+        check_full("dstgap/eu2_M15/std", "eu2_M15", dict(B2, InpSrvDst=1, InpKeepDays=10), ns=(1150, 1332, 1516))
+    # ---- minutes without ticks: closing bars of windows missing, history starting inside the session,
+    #      no data for the 4 hours before a 09:00 open (4H grid)
+    for case, rule in (("ny7_M5_gaps", 0), ("ny7_M5_rthgaps", 0), ("utc0_M1_gaps", 2)):
+        for bname, b in (("open", D), ("std", B2)):
+            nm = f"{case}/{bname}"
+            if T(nm):
+                inp = dict(b, InpSrvDst=rule)
+                check_full(nm, case, inp, ns=(0, 3000))
+                check_full(nm + "/keep10", case, dict(inp, InpKeepDays=10), ns=(150, 400, 900))
+                check_live(nm, case, dict(inp, InpKeepDays=3), start=2, every=250)
+                if case == "ny7_M5_gaps":
+                    s9 = dict(inp, InpSession="0900-1600", InpKeepDays=10)
+                    check_full(nm + "/0900", case, s9, ns=(0, 2000, 4000))
+                    check_live(nm + "/0900", case, s9, start=2, every=300)
+    # ---- higher timeframe candles that arrive late (history still downloading): retried until they are there
+    if T("late"):
+        late = ["--late", "16385", "-30", "4", "--late", "16408", "-5", "6", "--late", "15", "-200", "3", "--late", "32769", "-2", "5"]
+        for bname, b in (("open", D), ("std", B2)):
+            nm = f"late/{bname}"
+            check_full(nm, "ny7_M5", b, late, ns=(0, 13000), expect_retries=None)
+            rc, out, _ = harness("ny7_M5", b, late, ["full", "0"])
+            rt = int([x for x in out.splitlines() if x.startswith("RET")][0].split()[3])
+            RESULTS.append((nm, "retried", rc == 0 and rt >= 1, f"retries={rt}"))
+        # the candle the shown level needs is late: session 1H (Dec 16 17:00) and pre-NY 1H (Dec 16 15:00)
+        check_full("late/std/s1", "ny7_M5", B2, ["--late", "16385", "-27", "4"], ns=(13193,), expect_retries=None)
+        check_full("late/std/pre1", "ny7_M5", B2, ["--late", "16385", "-29", "4"], ns=(13174,), expect_retries=None)
     # ---- missing higher timeframe candles: retried, then the last available candle is used
     if T("holes"):
         for bname, b in (("open", D), ("std", B2)):

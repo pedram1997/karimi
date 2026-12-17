@@ -12,7 +12,7 @@ EU_FROM = 820454400  # 1996: current European rule (US rules are checked from 19
 rnd = random.Random(7)
 
 def run(lines, sets=()):
-    args = [os.path.join(HERE, "harness"), "/nonexistent"]
+    args = [os.environ.get("PK_HARNESS", os.path.join(HERE, "harness")), "/nonexistent"]
     for s in sets:
         args += ["--set", s]
     p = subprocess.run(args + ["tz"], input="\n".join(lines) + "\n", capture_output=True, text=True)

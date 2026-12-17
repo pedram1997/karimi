@@ -65,10 +65,12 @@ def is_rth(u):
     d = datetime.fromtimestamp(u, timezone.utc).astimezone(NY)
     return d.weekday() < 5 and 570 <= d.hour * 60 + d.minute < 960
 
-def build(cfg, chart, name, holes=None, rth=False):
-    """chart: M1 M2 M5 M15 M20 M30 H1 D1 W1. rth: only 09:30-16:00 NY bars (stock / cash index CFD)"""
-    srv1 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M1 if not rth or is_rth(t)]
-    srv5 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M5 if not rth or is_rth(t)]
+def build(cfg, chart, name, holes=None, rth=False, drop=None):
+    """chart: M1 M2 M5 M15 M20 M30 H1 D1 W1. rth: only 09:30-16:00 NY bars (stock / cash index CFD).
+    drop(utc): minutes without any tick (the bar is missing on every timeframe)"""
+    keep = lambda t: (not rth or is_rth(t)) and (drop is None or not drop(t))
+    srv1 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M1 if keep(t)]
+    srv5 = [(to_srv(cfg, t), h, l, t) for t, (h, l) in M5 if keep(t)]
     fine_src = srv1 if chart in ("M1", "M2") else srv5
     first_fine = fine_src[0][0]
     # intraday base: chart data where available, 5 minute data before it
@@ -131,6 +133,39 @@ CFGS = {
     "nyt": {"base": -18000, "rule": "US"},   # New York time
     "gmt3": {"base": 10800, "rule": "NONE"}, # fixed GMT+3
 }
+def ny_min(u):
+    d = datetime.fromtimestamp(u, timezone.utc).astimezone(NY)
+    return d.date(), d.weekday(), d.hour * 60 + d.minute
+
+def gap_rule(rth):
+    """Missing minutes: the history starts inside the session (10:40 NY on the first weekday), the
+    closing bar of windows is missing on some days (15:55, 10:25), no ticks for the 4 hours before a
+    09:00 open on two days, and for one hour inside the session on one day."""
+    days = sorted({ny_min(t)[0] for t, _ in M5 if ny_min(t)[1] < 5})
+    first = days[0]
+    idx = {d: i for i, d in enumerate(days)}
+    def drop(u):
+        d, wd, m = ny_min(u)
+        if d < first or (d == first and m < 640):
+            return True
+        i = idx.get(d, -1)
+        if i < 0:
+            return False
+        if 955 <= m < 960 and i % (2 if rth else 3) == 1:
+            return True
+        if 625 <= m < 630 and i % 4 == 2:
+            return True
+        if not rth and 300 <= m < 540 and i in (5, 12):
+            return True
+        return 660 <= m < 720 and i == 7
+    return drop
+
+if __name__ == "__main__" and sys.argv[3:] == ["gaps"]:
+    print("ny7_M5_gaps", build(CFGS["ny7"], "M5", "ny7_M5_gaps", drop=gap_rule(False)))
+    print("ny7_M5_rthgaps", build(CFGS["ny7"], "M5", "ny7_M5_rthgaps", rth=True, drop=gap_rule(True)))
+    print("utc0_M1_gaps", build(CFGS["utc0"], "M1", "utc0_M1_gaps", drop=gap_rule(False)))
+    sys.exit(0)
+
 if __name__ == "__main__":
     print("m1", len(M1), "m5", len(M5), "d1", len(d1raw))
     plan = [(c, ch) for c in CFGS for ch in ("M1", "M5")]

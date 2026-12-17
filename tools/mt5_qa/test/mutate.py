@@ -2,7 +2,7 @@
 import os, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 S = os.path.dirname(HERE)
-B = os.path.join(S, "build_mut")
+B = os.path.join(S, os.environ.get("PK_MUTDIR", "build_mut"))
 os.makedirs(B, exist_ok=True)
 shutil.copy(os.path.join(HERE, "harness.cpp"), B)
 shutil.copy(os.path.join(HERE, "shim.h"), B)
@@ -25,15 +25,25 @@ MUTS = [
     ("      long target = (long)time[last] + (long)g_labelOffset * g_tfSec;", "      long target = (long)time[last] + (long)g_labelOffset * 60;", "label offset in minutes"),
     ("   long cs  = tSrv - PK_Mod(tSrv, dur);\n   long o   = 0;", "   long cs  = tSrv - PK_Mod(tSrv + 3600, dur);\n   long o   = 0;", "4H grid shifted"),
     ("   return utc + (PK_EuDst(utc) ? 2 : 1) * PK_HOUR;", "   return utc + 1 * PK_HOUR;", "Berlin label ignores DST"),
-    ("      if(g_prevT >= foundEnd && g_prevT < limit)", "      if(false)", "missing candle not retried"),
+    ("   if(g_prevT >= foundEnd && g_prevT < limit)", "   if(false)", "missing candle not retried"),
     ("   if(firstSessBar && !g_curFirst)\n      g_noPreData", "   if(firstSessBar)\n      g_noPreData", "pre-data check on first bar"),
     ("   bool full = prev_calculated <= 0 || g_lastOpenT <= 0 || (long)time[0] != g_firstBarT;",
      "   bool full = prev_calculated <= 0 || g_lastOpenT <= 0;", "history change not rebuilt"),
     ("   return PK_ClampI(w, 1, 5);", "   return w;", "width not clamped"),
+    # broker clock (also checked by tz_test.py)
+    ("   if(!weekend || (!before && !after))", "   if(true)", "switch weekend ignored", "tz"),
+    ("   if(!have && GlobalVariableGet(PK_BaseKey(), saved))", "   if(false)", "saved offset not used", "tz"),
+    ("   off = PK_FloorDiv(srv - gmt + 900, 1800) * 1800;", "   off = srv - gmt;", "offset not rounded", "tz"),
+    ("   bool after   = PK_SrvDst(gmt - 2 * PK_DAY) != PK_SrvDst(gmt);", "   bool after   = false;", "late broker switch", "tz"),
 ]
-subset = sys.argv[1] if len(sys.argv) > 1 else "ny7_M5/open,ny7_M5/std,keep3/open,ny7_M1/std,holes,price/open,utc0_M5/open"
+subset = sys.argv[1] if len(sys.argv) > 1 else \
+    "ny7_M5/open,ny7_M5/std,keep3/open,ny7_M1/std,holes,price/open,utc0_M5/open,eu2_M5/std,_rth/,gaps,dstgap,late,some_off"
 killed = 0
-for old, new, desc in MUTS:
+only = [int(x) for x in sys.argv[2].split(",")] if len(sys.argv) > 2 else None
+for mi, mut in enumerate(MUTS):
+    old, new, desc = mut[:3]
+    if only is not None and mi not in only:
+        continue
     if src.count(old) != 1:
         print("SKIP (pattern)", desc, src.count(old)); continue
     open(os.path.join(B, "m.mq5"), "w").write(src.replace(old, new))
@@ -43,10 +53,21 @@ for old, new, desc in MUTS:
                         os.path.join(B, "harness.cpp")], capture_output=True, text=True)
     if c.returncode != 0:
         print("COMPILE ERROR", desc, c.stderr[:300]); continue
+    env = dict(os.environ, PK_HARNESS=os.path.join(B, "harness"), PK_FAILFAST="1")
+    if len(mut) > 3:
+        t = subprocess.run([sys.executable, "-I", os.path.join(HERE, "tz_test.py")], capture_output=True, text=True, env=env)
+        tf = [ln for ln in t.stdout.splitlines() if ln.startswith("FAIL ")]
+        if t.returncode != 0 and tf:
+            killed += 1
+            print(f"KILLED   {desc}: tz_test " + tf[0][:150], flush=True)
+            continue
     r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "parity.py"), subset], capture_output=True, text=True,
-                       env=dict(os.environ, PK_HARNESS=os.path.join(B, "harness")))
+                       env=dict(os.environ, PK_HARNESS=os.path.join(B, "harness"), PK_FAILFAST="1"))
     fails = [ln for ln in r.stdout.splitlines() if ln.startswith("FAIL ")]
+    if r.returncode != 0 and not fails:
+        print("ERROR   ", desc, (r.stderr or r.stdout)[-300:], flush=True)
+        continue
     ok = r.returncode != 0
     killed += ok
-    print(("KILLED  " if ok else "SURVIVED") + f" {desc}: {len(fails)} failing checks", flush=True)
-print(f"MUTATION SCORE {killed}/{len(MUTS)}")
+    print(("KILLED  " if ok else "SURVIVED") + f" {desc}: " + (fails[0][:150] if fails else "no failing check"), flush=True)
+print(f"MUTATION SCORE {killed}/{len(MUTS) if only is None else len(only)}")
