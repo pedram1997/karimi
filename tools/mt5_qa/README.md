@@ -29,3 +29,13 @@ Steps:
 - `harness.cpp` runs the indicator: full rebuild, live ticks / timers / new bars with forming
   candles that change, chart reloads, data still loading, no connection, Strategy Tester.
 - `pk_ref.py` is the reference (Pine semantics, broker clock model through Python zoneinfo).
+
+Real MetaTrader 5 test (on the user's PC, Strategy Tester only, nothing is traded):
+
+    MetaTrader5\pk_dowjones_Levels_15m-1Y\tests\mt5_tester\PKL_TestEA.mq5      probe EA (no trading functions)
+    MetaTrader5\pk_dowjones_Levels_15m-1Y\tests\mt5_tester\run_mt5_tester.ps1  runs A-E (M5 / M1 / M15 / H1, both bases)
+    python -I test/compare_tester.py <results dir> PKL_A <work dir>                  MT5 objects == reference, bar by bar
+
+- `compare_tester.py` rebuilds the reference input from the broker candles the EA wrote and compares
+  every bar's objects. `tz/` holds the time zone files for Windows Python (it has none).
+- MT5 keeps at most 63 characters of an object's text; `shim.h` does the same.
