@@ -8,7 +8,7 @@
 #   - lines and labels are placed in server time; labels at min(last bar + offset, line end)
 #   - broker clock: server = UTC + base + DST(rule); base read from the broker clock (Auto)
 # Time zones use zoneinfo (IANA database), independent of the MQL5 date math.
-import bisect, json, math, os
+import bisect, json, math, os, textwrap
 from datetime import datetime, timezone, timedelta, date
 from zoneinfo import ZoneInfo
 
@@ -494,7 +494,9 @@ class Ref:
                     if I["InpShowMid"] and I["InpShowMidLabel"]:
                         out.append(tx % (lx, m, self.price_txt(tM, m), cm, fs))
         if warn:
-            out.append("W|%s|c=8421504|fs=8|corner=3|a=6|x=8|y=8|f=Arial|sel=0|hid=1" % warn)
+            # MetaTrader 5 keeps at most 63 characters of an object's text: one label per line
+            for i, part in enumerate(textwrap.wrap(warn, 63, break_on_hyphens=False)):
+                out.append("W|%s|c=8421504|fs=8|corner=3|a=6|x=8|y=%d|f=Arial|sel=0|hid=1" % (part, 8 + 14 * i))
         out.sort()
         return "".join(x + "\n" for x in out)
 

@@ -56,6 +56,11 @@ inline string DoubleToString(double v, int digits = 8) {
   snprintf(b, sizeof b, "%.*f", digits, v);
   return string(b);
 }
+inline string StringSubstr(const string& x, int start, int length = -1) {
+  if (start < 0 || start >= (int)x.s.size()) return string("");
+  if (length < 0) return string(x.s.substr((size_t)start));
+  return string(x.s.substr((size_t)start, (size_t)length));
+}
 inline double MathMax(double a, double b) { return a > b ? a : b; }
 inline double MathMin(double a, double b) { return a < b ? a : b; }
 inline double MathRound(double v) { return std::round(v); }
@@ -82,7 +87,7 @@ enum ENUM_ANCHOR_POINT {
 enum ENUM_BASE_CORNER { CORNER_LEFT_UPPER = 0, CORNER_LEFT_LOWER = 1, CORNER_RIGHT_LOWER = 2, CORNER_RIGHT_UPPER = 3 };
 enum ENUM_CHART_PROPERTY_INTEGER { CHART_COLOR_BACKGROUND = 21 };
 enum ENUM_SERIES_INFO_INTEGER { SERIES_SYNCHRONIZED = 4 };
-enum ENUM_TERMINAL_INFO_INTEGER { TERMINAL_CONNECTED = 6 };
+enum ENUM_TERMINAL_INFO_INTEGER { TERMINAL_CONNECTED = 6, TERMINAL_SCREEN_DPI = 12 };
 enum ENUM_CUSTOMIND_PROPERTY_STRING { INDICATOR_SHORTNAME = 0 };
 enum ENUM_SYMBOL_INFO_DOUBLE { SYMBOL_TRADE_TICK_SIZE = 1 };
 const int INIT_SUCCEEDED = 0;
@@ -241,7 +246,10 @@ template <typename T> inline bool ArraySetAsSeries(const T*, bool flag) {
 }
 
 // ---------------------------------------------------------------- terminal, clocks, chart
-inline int TerminalInfoInteger(ENUM_TERMINAL_INFO_INTEGER) { return SHIM().connected ? 1 : 0; }
+inline int TerminalInfoInteger(ENUM_TERMINAL_INFO_INTEGER p) {
+  if (p == TERMINAL_SCREEN_DPI) return 96;
+  return SHIM().connected ? 1 : 0;
+}
 inline datetime TimeGMT() { return SHIM().nowUtc + SHIM().gmtSkew; }
 inline datetime TimeTradeServer() { return SHIM().nowSrv; }
 inline double SymbolInfoDouble(const string&, ENUM_SYMBOL_INFO_DOUBLE) { return SHIM().tickSize; }
@@ -298,7 +306,8 @@ inline bool ObjectSetInteger(long, const string& name, ENUM_OBJECT_PROPERTY_INTE
 inline bool ObjectSetString(long, const string& name, ENUM_OBJECT_PROPERTY_STRING prop, const string& v) {
   auto it = SHIM().objs.find(name.s);
   if (it == SHIM().objs.end()) return false;
-  if (prop == OBJPROP_TEXT) it->second.text = v.s; else it->second.font = v.s;
+  // Like MetaTrader 5 (seen in its Strategy Tester): an object keeps at most 63 characters of text.
+  if (prop == OBJPROP_TEXT) it->second.text = v.s.substr(0, 63); else it->second.font = v.s;
   SHIM().ops++;
   return true;
 }

@@ -41,6 +41,8 @@
 #define PK_MAX_DAYS   16
 #define PK_MAX_SETS   1024
 #define PK_NACC       8
+#define PK_TEXT_MAX   63  // MetaTrader 5 keeps at most 63 characters of an object's text
+#define PK_WARN_LINES 4
 
 // Level kinds (same numbers as the TradingView version)
 #define PK_KIND_PW    0   // previous week
@@ -1505,6 +1507,19 @@ string PK_ServerWarning()
    return s;
   }
 
+// A warning longer than one chart text (63 characters) is shown on several lines, split at spaces.
+// End (exclusive) of the line that starts at pos.
+int PK_LineEnd(const string msg, const int pos)
+  {
+   int len = StringLen(msg);
+   if(len - pos <= PK_TEXT_MAX)
+      return len;
+   int end = pos + PK_TEXT_MAX;
+   while(end > pos && StringGetCharacter(msg, end) != ' ')
+      end--;
+   return end > pos ? end : pos + PK_TEXT_MAX;
+  }
+
 bool PK_UpdateWarning()
   {
    string msg = "";
@@ -1528,28 +1543,41 @@ bool PK_UpdateWarning()
    if(msg == g_lastWarn)
       return false;
    g_lastWarn = msg;
-   string name = g_prefix + "WARN";
-   if(msg == "")
+   // Line spacing in pixels, larger on high-DPI screens where the font is drawn larger.
+   int gap = (int)MathRound(14.0 * (double)TerminalInfoInteger(TERMINAL_SCREEN_DPI) / 96.0);
+   if(gap < 14)
+      gap = 14;
+   int len = StringLen(msg);
+   int pos = 0;
+   for(int i = 0; i < PK_WARN_LINES; i++)
      {
-      ObjectDelete(0, name);
-      return true;
+      string name = g_prefix + "WARN";
+      if(i > 0)
+         name += IntegerToString(i);
+      if(pos >= len)
+        {
+         ObjectDelete(0, name);
+         continue;
+        }
+      int end = PK_LineEnd(msg, pos);
+      if(ObjectFind(0, name) < 0 && ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0))
+        {
+         ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+         ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
+         ObjectSetInteger(0, name, OBJPROP_XDISTANCE, 8);
+         ObjectSetInteger(0, name, OBJPROP_YDISTANCE, 8 + gap * i);
+         ObjectSetInteger(0, name, OBJPROP_COLOR, clrGray);
+         ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 8);
+         ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+         ObjectSetInteger(0, name, OBJPROP_BACK, false);
+         ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+        }
+      ObjectSetString(0, name, OBJPROP_TEXT, StringSubstr(msg, pos, end - pos));
+      pos = end;
+      while(pos < len && StringGetCharacter(msg, pos) == ' ')
+         pos++;
      }
-   if(ObjectFind(0, name) < 0)
-     {
-      if(!ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0))
-         return true;
-      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
-      ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
-      ObjectSetInteger(0, name, OBJPROP_XDISTANCE, 8);
-      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, 8);
-      ObjectSetInteger(0, name, OBJPROP_COLOR, clrGray);
-      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 8);
-      ObjectSetString(0, name, OBJPROP_FONT, "Arial");
-      ObjectSetInteger(0, name, OBJPROP_BACK, false);
-      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
-      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
-     }
-   ObjectSetString(0, name, OBJPROP_TEXT, msg);
    return true;
   }
 
