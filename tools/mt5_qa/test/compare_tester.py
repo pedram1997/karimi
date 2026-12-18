@@ -7,14 +7,18 @@ reference (ref/pk_ref.py) and compares every snapshot.
 
     python -I compare_tester.py <results dir> <run tag, e.g. PKL_C> <work dir>
 
-On Windows, set PYTHONTZPATH to the tz folder next to this tool (zoneinfo needs time zone files).
+Time zone files come from the tz folder of these tools (Windows Python has none of its own).
 """
 import bisect
 import json
 import os
 import sys
+import zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_TZ = os.path.abspath(os.path.join(HERE, "..", "tz"))
+if os.path.isdir(_TZ):
+    zoneinfo.reset_tzpath([_TZ] + list(zoneinfo.TZPATH))
 sys.path.insert(0, os.path.join(HERE, "..", "ref"))
 import pk_ref  # noqa: E402
 
